@@ -1,0 +1,31 @@
+services:
+  ui:
+    build: .
+    image: structured-data-extractor:latest
+    ports:
+      - "8501:8501"
+    env_file:
+      - path: .env          # OPENAI_API_KEY etc.; never baked into the image
+        required: false
+    environment:
+      DLQ_PATH: /app/dlq/dead_letters.jsonl
+    volumes:
+      - dlq:/app/dlq        # DLQ survives container restarts for human review
+    restart: unless-stopped
+
+  api:
+    image: structured-data-extractor:latest
+    depends_on: [ui]
+    command: ["uvicorn", "src.api:app", "--host", "0.0.0.0", "--port", "8000"]
+    ports:
+      - "8000:8000"
+    env_file:
+      - path: .env
+        required: false
+    environment:
+      DLQ_PATH: /app/dlq/dead_letters.jsonl
+    volumes:
+      - dlq:/app/dlq
+
+volumes:
+  dlq:
