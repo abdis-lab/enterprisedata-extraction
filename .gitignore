@@ -14,3 +14,6 @@ wheels/
 
 # Runtime output
 dlq/*.jsonl
+
+# Local dry runs of scripts/live_run.py (keep the openai_*.json ones as evidence)
+live_runs/offline_*.json

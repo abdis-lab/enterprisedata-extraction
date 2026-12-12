@@ -33,6 +33,7 @@ A fault-tolerant pipeline that turns messy invoices (PDF scans with a text layer
 ```
 structured-data-extractor/
 ├── pyproject.toml / uv.lock     # uv-managed, Python 3.11
+├── requirements.txt            # exported from uv.lock for hosts that use pip
 ├── .env.example                 # OPENAI_API_KEY, OPENAI_MODEL, DLQ_PATH
 ├── Dockerfile / docker-compose.yml / .dockerignore
 ├── .streamlit/config.toml
@@ -42,6 +43,7 @@ structured-data-extractor/
 │   ├── golden_invoice.pdf       # clean, ISO dates: must pass on attempt 1
 │   └── vendor_contract.html     # contract prose + EU formats "1.250,00 €", "12,5"
 ├── scripts/make_samples.py      # regenerates the samples (reportlab, dev group)
+├── scripts/live_run.py          # live OpenAI run over the samples, saves results to live_runs/
 ├── src/
 │   ├── schemas.py               # InvoiceRecord, Party, Address, LineItem + pre-parsers
 │   ├── extractor.py             # loaders, backends, SchemaExtractor (3-stage pipeline)
@@ -140,6 +142,20 @@ curl -F "file=@samples/vendor_contract.html" http://localhost:8000/extract
 
 Anti-pattern guards: `test_no_pydantic_v1_api_in_source` (AST scan), `test_retry_prompt_does_not_resend_full_document`, `test_repaired_but_incomplete_payload_is_not_returned`, `test_all_none_payload_is_rejected`, and the date/money pre-parser tables. The OpenAI request shape (strict `json_schema`, `temperature=0`, and the fallback to `json_object`) is tested with a mocked client.
 
+## Live OpenAI run
+
+```bash
+uv run python scripts/live_run.py
+```
+
+The script first checks that your key works and the model exists, and stops with a plain message if not. It then runs every sample through the full pipeline, prints each stage, attempt and validation error, and saves the complete results, audit logs included, to `live_runs/openai_<timestamp>.json`. Commit that file as evidence of the live run.
+
+* `--offline` does a dry run without an API key.
+* `--file path/to/invoice.pdf` runs your own document (repeatable).
+* `--model gpt-4.1-mini` picks a model (or set `OPENAI_MODEL` in `.env`).
+
+Check that each sample shows `backend=openai:<model> [json_schema_strict]`. That confirms Stage 1 used token-level constrained decoding.
+
 ## Deployment
 
 ### Option A: Streamlit Community Cloud
@@ -150,7 +166,7 @@ Anti-pattern guards: `test_no_pydantic_v1_api_in_source` (AST scan), `test_retry
    OPENAI_API_KEY = "sk-..."
    OPENAI_MODEL = "gpt-4o-mini"
    ```
-   `app.py` copies `st.secrets` into the environment at startup. Streamlit Cloud installs from `pyproject.toml`/`uv.lock`.
+   `app.py` copies `st.secrets` into the environment at startup. Dependencies come from the repo root (`requirements.txt`, exported from `uv.lock`). After changing dependencies, regenerate it with `uv export --no-dev --no-hashes --no-emit-project --format requirements-txt -o requirements.txt`.
 
 ### Option B: Hugging Face Spaces / Render / Railway (Docker)
 Point the service at the `Dockerfile` (port **8501**) and set `OPENAI_API_KEY` in the provider's secret/env manager. For Hugging Face Spaces, choose the Docker SDK and add `app_port: 8501` to the Space's README front-matter.
@@ -170,4 +186,4 @@ docker compose up --build
 * Ambiguous numeric dates like `05/06/2024` default to US month-first. A first number above 12 is treated as day-first (`parse_flexible_date(day_first=True)` is available).
 * One invoice per document.
 * The tax check assumes tax is computed on `subtotal − discount`. Invoices that tax shipping will fail validation and go to reflection or the DLQ, which is intentional but strict.
-* The OpenAI path is covered by mocked-client tests. Run it live with your own key before recording the demo.
+* The OpenAI path is covered by mocked-client tests in CI. Run `scripts/live_run.py` with your own key for a live run.
