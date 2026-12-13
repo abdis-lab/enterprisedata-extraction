@@ -1,5 +1,9 @@
 # Structured Data Extractor
 
+[![tests](https://github.com/abdis-lab/enterprisedata-extraction/actions/workflows/tests.yml/badge.svg)](https://github.com/abdis-lab/enterprisedata-extraction/actions/workflows/tests.yml)
+
+**Live app:** https://8pvbhzgurjhhyuqdpyjrjg.streamlit.app/
+
 A fault-tolerant pipeline that turns messy invoices (PDF scans with a text layer, raw HTML, pasted text) into **strictly typed, reconciled Pydantic v2 records**. It uses grammar-constrained decoding, a self-correcting reflection loop, heuristic JSON repair and a dead-letter queue (DLQ). A Streamlit UI makes every step auditable.
 
 ```
