@@ -29,6 +29,7 @@ from src.extractor import (  # noqa: E402
     HeuristicBackend,
     OpenAIBackend,
     SchemaExtractor,
+    explain_llm_errors,
     load_path,
 )
 from src.fallback import DeadLetterQueue  # noqa: E402
@@ -61,15 +62,6 @@ def preflight(model: str) -> None:
     except openai.APIConnectionError as exc:
         fail(f"Could not reach the OpenAI API (network/firewall?): {exc}")
     print(f"✅ API key works and model '{model}' is available.")
-
-
-def hint_for(errors: list[dict]) -> str | None:
-    text = json.dumps(errors).lower()
-    if "insufficient_quota" in text:
-        return "Your OpenAI account has no credit. Add billing at platform.openai.com/settings/organization/billing."
-    if "ratelimit" in text or "429" in text:
-        return "Rate limited by OpenAI. Wait a minute and run again."
-    return None
 
 
 def main() -> None:
@@ -119,7 +111,7 @@ def main() -> None:
             print("   ⚠️  strict JSON schema was rejected; this run used plain JSON mode")
         if result.execution_status == ExecutionStatus.DLQ_FAILED:
             any_failed = True
-            if hint := hint_for(result.final_errors):
+            if hint := explain_llm_errors(result.final_errors):
                 print(f"   💡 {hint}")
         report.append(result.model_dump(mode="json"))
 

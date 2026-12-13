@@ -27,6 +27,7 @@ from src.extractor import (  # noqa: E402
     OpenAIBackend,
     SchemaExtractor,
     ScriptedBackend,
+    explain_llm_errors,
     load_document,
 )
 from src.fallback import DeadLetterQueue  # noqa: E402
@@ -208,6 +209,8 @@ m[3].metric("Elapsed", f"{result.elapsed_seconds:.2f}s")
 m[4].metric("Δ total vs computed", "n/a" if rec.difference is None else f"{rec.difference}")
 for w in result.warnings:
     st.warning(w)
+if fix := explain_llm_errors(result.final_errors):
+    st.error(f"**OpenAI problem, not a bug in your document:** {fix}")
 if "[json_object]" in result.backend:
     st.warning("The endpoint rejected the strict JSON schema, so this run used plain JSON mode "
                "(no token-level constrained decoding). Pydantic validation still applied.")
@@ -226,8 +229,10 @@ with right:
                            mime="application/json")
     else:
         st.subheader("⛔ No record emitted")
-        st.error(f"Validation could not be satisfied. DLQ entry `{result.dlq_entry_id}` was written for "
-                 "human review. No partial object is returned.")
+        why = ("Every OpenAI call failed" if explain_llm_errors(result.final_errors)
+               else "Validation could not be satisfied")
+        st.error(f"{why}. DLQ entry `{result.dlq_entry_id}` was written for human review. "
+                 "No partial object is returned.")
         st.markdown("**Final validation errors**")
         st.dataframe(result.final_errors, use_container_width=True)
 
@@ -240,7 +245,13 @@ with st.expander("⚖️ Reconciliation report", expanded=not rec.matches):
     })
     st.caption("Tolerance ±0.02. Enforced by `InvoiceRecord._reconcile` (a `model_validator`).")
 
-st.subheader("🧾 Audit log")
+a1, a2 = st.columns([3, 1])
+a1.subheader("🧾 Audit log")
+a2.download_button(
+    "⬇️ Download full audit report", result.model_dump_json(indent=2),
+    file_name=f"audit_{result.source_name.replace(' ', '_').replace('/', '_')}_{result.execution_status}.json",
+    mime="application/json", use_container_width=True,
+    help="Everything shown on this page: status, every attempt, error traces, prompts and raw model output.")
 for i, ev in enumerate(result.audit_log, 1):
     ok = ev.outcome in {"valid", "repaired"}
     title = (f"{'✅' if ok else '⏭️' if ev.outcome == 'skipped' else '⛔' if ev.stage == 'dlq' else '⚠️'} "

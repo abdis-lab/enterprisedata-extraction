@@ -101,9 +101,36 @@ def test_offline_fault_injection_demo_heals(make_extractor):
 
 def test_transient_llm_errors_are_retried_not_crashing(make_extractor, golden_json):
     backend = ScriptedBackend([TimeoutError("upstream timeout"), golden_json])
-    result = make_extractor(backend).extract("doc")
-    assert result.execution_status == ExecutionStatus.SUCCESS_AFTER_REFLECTION
+    result = make_extractor(backend).extract(LONG_DOC)
+    assert result.execution_status == ExecutionStatus.SUCCESS
+    assert result.attempts == 2
     assert result.audit_log[0].outcome == "llm_error"
+    # Nothing to reflect on after an API error: the retry must re-send the
+    # original extraction prompt WITH the document, not a corrective prompt.
+    assert [c["phase"] for c in backend.calls] == ["extract", "extract"]
+    assert "Clause 200:" in backend.calls[1]["messages"][-1]["content"]
+
+
+def test_api_error_mid_reflection_keeps_previous_output(make_extractor, golden_payload, golden_json):
+    bad = json.dumps(dict(golden_payload, currency="DOGECOIN"))
+    backend = ScriptedBackend([bad, TimeoutError("blip"), golden_json])
+    result = make_extractor(backend).extract(LONG_DOC)
+    assert result.execution_status == ExecutionStatus.SUCCESS_AFTER_REFLECTION
+    assert [c["phase"] for c in backend.calls] == ["extract", "reflect", "reflect"]
+    third = backend.calls[2]["messages"][-1]["content"]
+    assert "DOGECOIN" in third and "field `currency`" in third  # still correcting the real error
+
+
+@pytest.mark.parametrize("exc_text,expected", [
+    ("AuthenticationError: Error code: 401 - invalid api key", "rejected the API key"),
+    ("NotFoundError: Error code: 404 - {'code': 'model_not_found'}", "model name"),
+    ("RateLimitError: Error code: 429 - {'code': 'insufficient_quota'}", "no credit"),
+    ("APIConnectionError: Connection error.", "Could not reach OpenAI"),
+])
+def test_explain_llm_errors(exc_text, expected):
+    from src.extractor import explain_llm_errors
+    assert expected in explain_llm_errors([{"type": "llm_error", "msg": exc_text}])
+    assert explain_llm_errors([{"type": "missing", "msg": "Field required"}]) is None
 
 
 def test_openai_backend_uses_strict_json_schema(monkeypatch, golden_json):

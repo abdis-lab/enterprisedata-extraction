@@ -126,11 +126,13 @@ curl -F "file=@samples/vendor_contract.html" http://localhost:8000/extract
 * **Side-by-side** raw document vs validated JSON (or the final error table when routed to the DLQ).
 * **Reconciliation badge** (green/red) with a breakdown table.
 * **Audit log:** one expander per attempt, showing the error trace, the exact corrective prompt dispatched, the raw model response, the token estimate and the backoff.
+* **⬇️ Download full audit report** saves the whole result (status, every attempt, error traces, prompts, raw model output) as JSON: evidence of a live run without using a terminal.
+* Plain-English error box when OpenAI itself fails (bad key, unknown model, no credit, network).
 * **💥 Simulate Edge Case Failure** feeds irrecoverable garbage through the real pipeline and shows `DLQ_FAILED` plus the new DLQ row.
 
 ## Tests
 
-`uv run pytest` runs 68 tests offline, with no network or API key needed:
+`uv run pytest` runs 73 tests offline, with no network or API key needed:
 
 | Required test | Where |
 |---|---|

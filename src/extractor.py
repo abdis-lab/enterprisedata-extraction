@@ -487,7 +487,8 @@ def heuristic_parse_invoice(text: str) -> dict[str, Any]:
 
 
 class ExecutionStatus(StrEnum):
-    SUCCESS = "SUCCESS"                                    # valid on attempt 1
+    SUCCESS = "SUCCESS"                                    # valid straight from Stage 1 (attempt 1,
+                                                           # or a retry after an API-level error)
     SUCCESS_AFTER_REFLECTION = "SUCCESS_AFTER_REFLECTION"  # healed by stage 2
     SUCCESS_AFTER_REPAIR = "SUCCESS_AFTER_REPAIR"          # healed by stage 3
     DLQ_FAILED = "DLQ_FAILED"                              # routed to human review
@@ -610,18 +611,28 @@ class SchemaExtractor:
                 attempt += 1
                 delay = self._backoff(retry)
                 self.sleep(delay)
-                context = select_relevant_context(document, errors, max_chars=self.reflection_context_chars)
-                prev = raw if raw else (json.dumps(last_obj) if last_obj is not None else "")
-                r_messages = build_reflection_messages(previous_output=prev, errors=errors,
-                                                       context_excerpt=context, attempt=retry)
-                record, new_errors, obj, raw = self._attempt(
-                    r_messages, "reflect", "stage2_reflection", attempt, audit, raw_payloads,
-                    backoff=delay)
+                if not raw_payloads:
+                    # Every call so far failed at the API level (timeout, 5xx...):
+                    # there is no output to reflect on, so a corrective prompt
+                    # would lack the document. Re-send the original extraction.
+                    record, new_errors, obj, raw = self._attempt(
+                        messages, "extract", "stage1_constrained_decoding", attempt, audit,
+                        raw_payloads, backoff=delay)
+                    success_status = ExecutionStatus.SUCCESS
+                else:
+                    context = select_relevant_context(document, errors,
+                                                      max_chars=self.reflection_context_chars)
+                    r_messages = build_reflection_messages(previous_output=raw_payloads[-1], errors=errors,
+                                                           context_excerpt=context, attempt=retry)
+                    record, new_errors, obj, raw = self._attempt(
+                        r_messages, "reflect", "stage2_reflection", attempt, audit, raw_payloads,
+                        backoff=delay)
+                    success_status = ExecutionStatus.SUCCESS_AFTER_REFLECTION
                 if obj is not None or new_errors[0].type != "llm_error":
+                    # An API error on a retry keeps the last real validation errors.
                     errors, last_obj = new_errors, obj if obj is not None else last_obj
                 if record:
-                    return self._success(ExecutionStatus.SUCCESS_AFTER_REFLECTION, record, attempt,
-                                         audit, source_name, started)
+                    return self._success(success_status, record, attempt, audit, source_name, started)
         else:
             self._log(audit, AuditEvent(stage="stage2_reflection", attempt=attempt, outcome="skipped",
                                     message="Reflection loop disabled by configuration"))
@@ -733,6 +744,34 @@ def _redact_document(messages: list[dict[str, str]]) -> list[dict[str, str]]:
                          m["content"], flags=re.S)
         out.append({"role": m["role"], "content": content})
     return out
+
+
+def explain_llm_errors(errors: list[dict[str, Any]]) -> str | None:
+    """Plain-English fix for API-level failures (bad key, model, no credit...).
+    Returns None when the failure was a validation problem, not an API one."""
+    msgs = [str(e.get("msg", "")) for e in errors if e.get("type") == "llm_error"]
+    if not msgs:
+        return None
+    text = " ".join(msgs).lower()
+    if "insufficient_quota" in text:
+        return ("Your OpenAI account has no credit left. Add credit at "
+                "platform.openai.com → Settings → Billing, then try again.")
+    if "authenticationerror" in text or "error code: 401" in text:
+        return ("OpenAI rejected the API key. Copy the key again from platform.openai.com/api-keys "
+                "and update it in your secrets / .env file (keep the quotes in secrets).")
+    if "model_not_found" in text or "notfounderror" in text:
+        return ("That model name is not available to your OpenAI account. Type a different model in "
+                "the sidebar's Model box (for example gpt-4.1-mini) and run again.")
+    if "permissiondeniederror" in text or "error code: 403" in text:
+        return ("Your API key is not allowed to use this model or project. Check the key's project "
+                "permissions at platform.openai.com/api-keys.")
+    if "ratelimiterror" in text or "error code: 429" in text:
+        return "OpenAI is rate-limiting this key. Wait a minute and run again."
+    if "connection" in text or "timeout" in text:
+        return "Could not reach OpenAI (network problem or timeout). Try again in a moment."
+    if "refusal" in text:
+        return "The model refused to process this document."
+    return f"The OpenAI call failed: {msgs[-1][:200]}"
 
 
 def default_backend(prefer_openai: bool = True, inject_fault: bool = False) -> LLMBackend:
